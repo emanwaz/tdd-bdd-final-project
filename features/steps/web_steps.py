@@ -104,7 +104,44 @@ def step_impl(context, element_name):
 # to get the element id of any button
 ##################################################################
 
-## UPDATE CODE HERE ##
+@when('I press the "{button_name}" button')
+def step_impl(context, button_name):
+    """Click a button by its UI label."""
+    button_id = button_name.lower().replace(" ", "-") + "-btn"
+    WebDriverWait(context.driver, context.wait_seconds).until(
+        expected_conditions.element_to_be_clickable((By.ID, button_id))
+    ).click()
+
+
+@then('I should see the message "{message}"')
+def step_impl(context, message):
+    """Wait for the asynchronous status message."""
+    assert WebDriverWait(context.driver, context.wait_seconds).until(
+        expected_conditions.text_to_be_present_in_element((By.ID, "flash_message"), message)
+    )
+
+
+@then('I should see "{text}" in the results')
+def step_impl(context, text):
+    """Check that a product or text is displayed in the search results."""
+    assert WebDriverWait(context.driver, context.wait_seconds).until(
+        expected_conditions.text_to_be_present_in_element((By.ID, "search_results"), text)
+    )
+
+
+@then('I should not see "{text}" in the results')
+def step_impl(context, text):
+    """Check that unwanted text is absent from the results."""
+    results = context.driver.find_element(By.ID, "search_results")
+    assert text not in results.text
+
+
+@then('I should see {count:d} products in the results')
+def step_impl(context, count):
+    """Verify the number of results after a search."""
+    rows = context.driver.find_elements(By.CSS_SELECTOR, "#search_results tbody tr")
+    assert len(rows) == count, f"Expected {count} products, found {len(rows)}"
+
 
 ##################################################################
 # This code works because of the following naming convention:

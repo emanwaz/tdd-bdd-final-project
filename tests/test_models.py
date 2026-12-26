@@ -23,48 +23,19 @@ While debugging just these tests it's convenient to use this:
     nosetests --stop tests/test_models.py:TestProductModel
 
 """
-import os
 import logging
-import unittest
 from decimal import Decimal
-from service.models import Product, Category, db
-from service import app
+from service.models import Product, Category, DataValidationError, db
+from tests.base import ProductTestCase
 from tests.factories import ProductFactory
-
-DATABASE_URI = os.getenv(
-    "DATABASE_URI", "postgresql://postgres:postgres@localhost:5432/postgres"
-)
 
 
 ######################################################################
 #  P R O D U C T   M O D E L   T E S T   C A S E S
 ######################################################################
 # pylint: disable=too-many-public-methods
-class TestProductModel(unittest.TestCase):
+class TestProductModel(ProductTestCase):
     """Test Cases for Product Model"""
-
-    @classmethod
-    def setUpClass(cls):
-        """This runs once before the entire test suite"""
-        app.config["TESTING"] = True
-        app.config["DEBUG"] = False
-        app.config["SQLALCHEMY_DATABASE_URI"] = DATABASE_URI
-        app.logger.setLevel(logging.CRITICAL)
-        Product.init_db(app)
-
-    @classmethod
-    def tearDownClass(cls):
-        """This runs once after the entire test suite"""
-        db.session.close()
-
-    def setUp(self):
-        """This runs before each test"""
-        db.session.query(Product).delete()  # clean up the last tests
-        db.session.commit()
-
-    def tearDown(self):
-        """This runs after each test"""
-        db.session.remove()
 
     ######################################################################
     #  T E S T   C A S E S
@@ -101,6 +72,110 @@ class TestProductModel(unittest.TestCase):
         self.assertEqual(new_product.available, product.available)
         self.assertEqual(new_product.category, product.category)
 
-    #
-    # ADD YOUR TEST CASES HERE
-    #
+    def test_read_a_product(self):
+        """It should Read a product by its ID"""
+        product = ProductFactory()
+        logging.debug("Reading product: %s", product)
+        product.create()
+        self.assertIsNotNone(product.id)
+        found = Product.find(product.id)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.serialize(), product.serialize())
+        self.assertIsNone(Product.find(-1))
+
+    def test_update_a_product(self):
+        """It should Update an existing product"""
+        product = ProductFactory()
+        logging.debug("Updating product: %s", product)
+        product.create()
+        product_id = product.id
+        logging.debug("Created product: %s", product)
+        product.name = "Updated product"
+        product.description = "Updated description"
+        product.price = Decimal("42.50")
+        product.update()
+        db.session.expire_all()
+        found = Product.find(product_id)
+        self.assertEqual(found.name, "Updated product")
+        self.assertEqual(found.description, "Updated description")
+        self.assertEqual(len(Product.all()), 1)
+        self.assertEqual(found.price, Decimal("42.50"))
+
+    def test_update_without_id(self):
+        """It should reject updating a product without an ID"""
+        product = ProductFactory(id=None)
+        with self.assertRaises(DataValidationError):
+            product.update()
+
+    def test_delete_a_product(self):
+        """It should Delete a product"""
+        product = ProductFactory()
+        product.create()
+        product_id = product.id
+        self.assertEqual(len(Product.all()), 1)
+        product.delete()
+        self.assertIsNone(Product.find(product_id))
+        self.assertEqual(Product.all(), [])
+
+    def test_list_all_products(self):
+        """It should List all products"""
+        self.assertEqual(Product.all(), [])
+        products = ProductFactory.create_batch(5)
+        for product in products:
+            product.create()
+        self.assertEqual({p.id for p in Product.all()}, {p.id for p in products})
+
+    def test_find_by_name(self):
+        """It should Find products with a matching name"""
+        matching = ProductFactory.create_batch(2, name="Hat")
+        other = ProductFactory(name="Shoes")
+        for product in matching + [other]:
+            product.create()
+        found = list(Product.find_by_name("Hat"))
+        self.assertEqual({p.id for p in found}, {p.id for p in matching})
+        self.assertEqual(list(Product.find_by_name("Missing")), [])
+
+    def test_find_by_category(self):
+        """It should Find products by category"""
+        matching = ProductFactory.create_batch(2, category=Category.FOOD)
+        other = ProductFactory(category=Category.TOOLS)
+        for product in matching + [other]:
+            product.create()
+        found = list(Product.find_by_category(Category.FOOD))
+        self.assertEqual({p.id for p in found}, {p.id for p in matching})
+
+    def test_find_by_availability(self):
+        """It should Find products by either availability value"""
+        available = ProductFactory(available=True)
+        unavailable = ProductFactory(available=False)
+        available.create()
+        unavailable.create()
+        self.assertEqual([p.id for p in Product.find_by_availability(True)], [available.id])
+        self.assertEqual([p.id for p in Product.find_by_availability(False)], [unavailable.id])
+
+    def test_find_by_price(self):
+        """It should Find prices supplied as Decimal or string"""
+        product = ProductFactory(price=Decimal("12.50"))
+        product.create()
+        other = ProductFactory(price=Decimal("10.00"))
+        other.create()
+        for price in (Decimal("12.50"), "12.50"):
+            self.assertEqual([p.id for p in Product.find_by_price(price)], [product.id])
+
+    def test_serialize_deserialize(self):
+        """It should round-trip product data"""
+        product = ProductFactory()
+        data = product.serialize()
+        restored = Product().deserialize(data)
+        self.assertEqual(restored.name, product.name)
+        self.assertEqual(restored.description, product.description)
+        self.assertEqual(restored.price, product.price)
+        self.assertEqual(restored.available, product.available)
+        self.assertEqual(restored.category, product.category)
+
+    def test_deserialize_invalid_data(self):
+        """It should reject missing keys, invalid enums, types and booleans"""
+        data = ProductFactory().serialize()
+        for invalid in (None, {}, dict(data, category="INVALID"), dict(data, available="True")):
+            with self.assertRaises(DataValidationError):
+                Product().deserialize(invalid)

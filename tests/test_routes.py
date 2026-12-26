@@ -24,23 +24,19 @@ Test cases can be run with the following:
   While debugging just these tests it's convenient to use this:
     nosetests --stop tests/test_service.py:TestProductService
 """
-import os
 import logging
 from decimal import Decimal
-from unittest import TestCase
+from unittest.mock import patch
 from service import app
 from service.common import status
-from service.models import db, init_db, Product
+from service.models import Category
+from tests.base import ProductTestCase
 from tests.factories import ProductFactory
 
 # Disable all but critical errors during normal test run
 # uncomment for debugging failing tests
 # logging.disable(logging.CRITICAL)
 
-# DATABASE_URI = os.getenv('DATABASE_URI', 'sqlite:///../db/test.db')
-DATABASE_URI = os.getenv(
-    "DATABASE_URI", "postgresql://postgres:postgres@localhost:5432/postgres"
-)
 BASE_URL = "/products"
 
 
@@ -48,32 +44,13 @@ BASE_URL = "/products"
 #  T E S T   C A S E S
 ######################################################################
 # pylint: disable=too-many-public-methods
-class TestProductRoutes(TestCase):
+class TestProductRoutes(ProductTestCase):
     """Product Service tests"""
 
-    @classmethod
-    def setUpClass(cls):
-        """Run once before all tests"""
-        app.config["TESTING"] = True
-        app.config["DEBUG"] = False
-        # Set up the test database
-        app.config["SQLALCHEMY_DATABASE_URI"] = DATABASE_URI
-        app.logger.setLevel(logging.CRITICAL)
-        init_db(app)
-
-    @classmethod
-    def tearDownClass(cls):
-        """Run once after all tests"""
-        db.session.close()
-
     def setUp(self):
-        """Runs before each test"""
+        """Reset database before each request test."""
+        super().setUp()
         self.client = app.test_client()
-        db.session.query(Product).delete()  # clean up the last tests
-        db.session.commit()
-
-    def tearDown(self):
-        db.session.remove()
 
     ############################################################
     # Utility function to bulk create products
@@ -130,19 +107,9 @@ class TestProductRoutes(TestCase):
         self.assertEqual(new_product["available"], test_product.available)
         self.assertEqual(new_product["category"], test_product.category.name)
 
-        #
-        # Uncomment this code once READ is implemented
-        #
-
-        # # Check that the location header was correct
-        # response = self.client.get(location)
-        # self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # new_product = response.get_json()
-        # self.assertEqual(new_product["name"], test_product.name)
-        # self.assertEqual(new_product["description"], test_product.description)
-        # self.assertEqual(Decimal(new_product["price"]), test_product.price)
-        # self.assertEqual(new_product["available"], test_product.available)
-        # self.assertEqual(new_product["category"], test_product.category.name)
+        response = self.client.get(location)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.get_json(), new_product)
 
     def test_create_product_with_no_name(self):
         """It should not Create a Product without a name"""
@@ -163,9 +130,133 @@ class TestProductRoutes(TestCase):
         response = self.client.post(BASE_URL, data={}, content_type="plain/text")
         self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
 
-    #
-    # ADD YOUR TEST CASES HERE
-    #
+    def test_get_product(self):
+        """It should Read a product"""
+        product = self._create_products()[0]
+        response = self.client.get(f"{BASE_URL}/{product.id}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.get_json()["name"], product.name)
+        self.assertEqual(response.get_json()["id"], product.id)
+        self.assertEqual(response.get_json()["description"], product.description)
+        self.assertEqual(Decimal(response.get_json()["price"]), product.price)
+        self.assertEqual(response.get_json()["available"], product.available)
+        self.assertEqual(response.get_json()["category"], product.category.name)
+
+    def test_get_product_not_found(self):
+        """It should return 404 for a missing product"""
+        response = self.client.get(f"{BASE_URL}/999999")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_update_product(self):
+        """It should Update a product and persist the changes"""
+        product = self._create_products()[0]
+        data = product.serialize()
+        data["name"] = "Updated product"
+        data["price"] = "9.99"
+        data["available"] = False
+        response = self.client.put(f"{BASE_URL}/{product.id}", json=data)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        updated = response.get_json()
+        self.assertEqual(updated["id"], product.id)
+        self.assertEqual(updated["name"], data["name"])
+        self.assertEqual(Decimal(updated["price"]), Decimal(data["price"]))
+        self.assertFalse(updated["available"])
+        self.assertEqual(self.client.get(f"{BASE_URL}/{product.id}").get_json(), updated)
+
+    def test_update_missing_product(self):
+        """It should return 404 when updating a missing product"""
+        response = self.client.put(f"{BASE_URL}/999999", json=ProductFactory().serialize())
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_update_bad_content_type(self):
+        """It should reject a non-JSON update"""
+        product = self._create_products()[0]
+        response = self.client.put(f"{BASE_URL}/{product.id}", data="bad data")
+        self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
+
+    def test_delete_product(self):
+        """It should Delete a product"""
+        product = self._create_products()[0]
+        count = self.get_product_count()
+        response = self.client.delete(f"{BASE_URL}/{product.id}")
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self.get_product_count(), count - 1)
+        self.assertEqual(self.client.get(f"{BASE_URL}/{product.id}").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_delete_missing_product(self):
+        """It should allow an idempotent delete"""
+        response = self.client.delete(f"{BASE_URL}/999999")
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_list_all_products(self):
+        """It should List all products"""
+        products = self._create_products(5)
+        response = self.client.get(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual({p["id"] for p in response.get_json()}, {p.id for p in products})
+
+    def test_list_by_name(self):
+        """It should List products by matching name"""
+        products = [ProductFactory(name="Hat"), ProductFactory(name="Hat"), ProductFactory(name="Shoes")]
+        for product in products:
+            product.create()
+        response = self.client.get(BASE_URL, query_string={"name": "Hat"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual({p["id"] for p in response.get_json()}, {p.id for p in products[:2]})
+        response = self.client.get(BASE_URL, query_string={"name": "Missing"})
+        self.assertEqual(response.get_json(), [])
+
+    def test_list_by_category(self):
+        """It should List products by category"""
+        matching = ProductFactory(category=Category.FOOD)
+        matching.create()
+        ProductFactory(category=Category.TOOLS).create()
+        response = self.client.get(BASE_URL, query_string={"category": "FOOD"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([p["id"] for p in response.get_json()], [matching.id])
+
+    def test_list_by_availability(self):
+        """It should List available and unavailable products"""
+        for value in (True, False):
+            ProductFactory(available=value).create()
+        for value in (True, False):
+            response = self.client.get(BASE_URL, query_string={"available": str(value).lower()})
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(len(response.get_json()), 1)
+            self.assertEqual(response.get_json()[0]["available"], value)
+
+    def test_list_by_multiple_attributes(self):
+        """It should apply all supplied filters"""
+        product = ProductFactory(name="Hat", category=Category.CLOTHS, available=False)
+        product.create()
+        ProductFactory(name="Hat", category=Category.CLOTHS, available=True).create()
+        ProductFactory(name="Hat", category=Category.FOOD, available=False).create()
+        response = self.client.get(BASE_URL, query_string={
+            "name": "Hat", "category": "CLOTHS", "available": "false"
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([p["id"] for p in response.get_json()], [product.id])
+        response = self.client.get(BASE_URL, query_string={"category": "CLOTHS", "available": "false"})
+        self.assertEqual([p["id"] for p in response.get_json()], [product.id])
+
+    def test_invalid_filters(self):
+        """It should reject invalid category and availability values"""
+        for query in ({"available": "maybe"}, {"category": "INVALID"}):
+            response = self.client.get(BASE_URL, query_string=query)
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_method_not_allowed(self):
+        """It should reject unsupported HTTP methods"""
+        response = self.client.patch(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    @patch("service.routes.Product.all", side_effect=RuntimeError("Database unavailable"))
+    def test_internal_server_error(self, mock_all):
+        """It should return a 500 error when the database is unavailable"""
+        with patch.dict(app.config, {"PROPAGATE_EXCEPTIONS": False}):
+            response = self.client.get(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        mock_all.assert_called_once()
 
     ######################################################################
     # Utility functions

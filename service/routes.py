@@ -18,9 +18,8 @@
 """
 Product Store Service with UI
 """
-from flask import jsonify, request, abort
-from flask import url_for  # noqa: F401 pylint: disable=unused-import
-from service.models import Product
+from flask import jsonify, request, abort, url_for
+from service.models import Product, Category
 from service.common import status  # HTTP Status Codes
 from . import app
 
@@ -86,11 +85,7 @@ def create_products():
 
     message = product.serialize()
 
-    #
-    # Uncomment this line of code once you implement READ A PRODUCT
-    #
-    # location_url = url_for("get_products", product_id=product.id, _external=True)
-    location_url = "/"  # delete once READ is implemented
+    location_url = url_for("get_products", product_id=product.id, _external=True)
     return jsonify(message), status.HTTP_201_CREATED, {"Location": location_url}
 
 
@@ -98,31 +93,88 @@ def create_products():
 # L I S T   A L L   P R O D U C T S
 ######################################################################
 
-#
-# PLACE YOUR CODE TO LIST ALL PRODUCTS HERE
-#
+def parse_category(value):
+    """Validate a category filter."""
+    category = Category.__members__.get(value.upper())
+    if category is None:
+        abort(status.HTTP_400_BAD_REQUEST, "Invalid product category.")
+    return category
+
+
+def parse_availability(value):
+    """Convert a query parameter to a Boolean."""
+    value = value.lower()
+    if value not in ("true", "false", "1", "0"):
+        abort(status.HTTP_400_BAD_REQUEST, "Invalid availability; use true or false.")
+    return value in ("true", "1")
+
+
+@app.route("/products", methods=["GET"])
+def list_products():
+    """List all products or filter by name, category and availability."""
+    name = request.args.get("name")
+    category = request.args.get("category")
+    available = request.args.get("available")
+    if category is not None:
+        category = parse_category(category)
+    if available is not None:
+        available = parse_availability(available)
+
+    if name is not None:
+        products = Product.find_by_name(name)
+        if category is not None:
+            products = products.filter_by(category=category)
+        if available is not None:
+            products = products.filter_by(available=available)
+    elif category is not None:
+        products = Product.find_by_category(category)
+        if available is not None:
+            products = products.filter_by(available=available)
+    elif available is not None:
+        products = Product.find_by_availability(available)
+    else:
+        products = Product.all()
+
+    return jsonify([product.serialize() for product in products]), status.HTTP_200_OK
 
 ######################################################################
 # R E A D   A   P R O D U C T
 ######################################################################
 
-#
-# PLACE YOUR CODE HERE TO READ A PRODUCT
-#
+
+@app.route("/products/<int:product_id>", methods=["GET"])
+def get_products(product_id):
+    """Retrieve a single product by ID."""
+    product = Product.find(product_id)
+    if product is None:
+        abort(status.HTTP_404_NOT_FOUND, f"Product with id '{product_id}' was not found.")
+    return jsonify(product.serialize()), status.HTTP_200_OK
 
 ######################################################################
 # U P D A T E   A   P R O D U C T
 ######################################################################
 
-#
-# PLACE YOUR CODE TO UPDATE A PRODUCT HERE
-#
+
+@app.route("/products/<int:product_id>", methods=["PUT"])
+def update_products(product_id):
+    """Update an existing product."""
+    check_content_type("application/json")
+    product = Product.find(product_id)
+    if product is None:
+        abort(status.HTTP_404_NOT_FOUND, f"Product with id '{product_id}' was not found.")
+    product.deserialize(request.get_json())
+    product.update()
+    return jsonify(product.serialize()), status.HTTP_200_OK
 
 ######################################################################
 # D E L E T E   A   P R O D U C T
 ######################################################################
 
 
-#
-# PLACE YOUR CODE TO DELETE A PRODUCT HERE
-#
+@app.route("/products/<int:product_id>", methods=["DELETE"])
+def delete_products(product_id):
+    """Delete a product, or return success if it is already absent."""
+    product = Product.find(product_id)
+    if product is not None:
+        product.delete()
+    return "", status.HTTP_204_NO_CONTENT

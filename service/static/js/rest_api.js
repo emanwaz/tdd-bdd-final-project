@@ -188,33 +188,19 @@ $(function () {
     $("#search-btn").click(function () {
 
         let name = $("#product_name").val();
-        let description = $("#product_description").val();
-        let available = $("#product_available").val() == "true";
+        let available = $("#product_available").val();
         let category = $("#product_category").val();
-
-        let queryString = ""
-
+        let params = new URLSearchParams();
         if (name) {
-            queryString += 'name=' + name
+            params.set("name", name);
         }
-        if (description) {
-            if (queryString.length > 0) {
-                queryString += '&'  // add separator
-            }
-            queryString += 'description=' + description
-        }
-        if (available) {
-            if (queryString.length > 0) {
-                queryString += '&'  // add separator
-            }
-            queryString += 'available=' + available
+        if (available === "true" || available === "false") {
+            params.set("available", available);
         }
         if (category) {
-            if (queryString.length > 0) {
-                queryString += '&'  // add separator
-            }
-            queryString += 'category=' + category
+            params.set("category", category);
         }
+        let queryString = params.toString();
 
         $("#flash_message").empty();
 
